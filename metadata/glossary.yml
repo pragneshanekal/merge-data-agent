@@ -1,0 +1,128 @@
+# Business vocabulary -> governed objects. The agent looks terms up here before
+# querying. maps_to_type is one of: metric, table, column, none.
+# `none` means "there is no governed answer": the agent must say so instead of inventing one.
+# scripts/build_serving.py fails the build if a mapping points at something that does not exist.
+
+terms:
+  - term: billable accounts
+    synonyms: [paid connections, billed linked accounts, production accounts, billable connections, linked accounts we charge for]
+    maps_to_type: metric
+    maps_to: billable_production_accounts
+    guidance: Snapshot metric. Includes accounts needing relink. For "working" connections use healthy_production_accounts.
+
+  - term: healthy accounts
+    synonyms: [working connections, active connections, healthy connections, live connections]
+    maps_to_type: metric
+    maps_to: healthy_production_accounts
+    guidance: Excludes accounts needing relink, unlike billable accounts.
+
+  - term: broken connection
+    synonyms: [relink, needs relink, relink needed, disconnected integration, broken integration, expired auth]
+    maps_to_type: column
+    maps_to: fct_linked_account_daily.status
+    guidance: status = 'relink_needed'. Count with relink_needed_accounts; compare with relink_needed_rate.
+
+  - term: linked account
+    synonyms: [connection, integration connection, end-user connection]
+    maps_to_type: table
+    maps_to: dim_linked_account
+    guidance: One end customer's connection to one third-party system. Not the same as a Merge customer.
+
+  - term: customer
+    synonyms: [client, org, organization, merge customer, logo]
+    maps_to_type: table
+    maps_to: dim_customer
+    guidance: >
+      A company building on Merge. "Account" is ambiguous at Merge: it can mean a
+      customer (Salesforce account) or a linked account. Ask or state which you used.
+
+  - term: end user
+    synonyms: [end customer, customer's customer]
+    maps_to_type: none
+    maps_to: null
+    guidance: >
+      The company that connects its system through Merge Link inside a Merge
+      customer's product. There is no end-user table; the closest object is the
+      linked account.
+
+  - term: merge link conversion
+    synonyms: [link conversion, connection success rate, connect flow conversion, link funnel]
+    maps_to_type: metric
+    maps_to: link_conversion_rate
+    guidance: For authentication failures specifically use credential_success_rate; break down by error_code with link_sessions.
+
+  - term: sync failures
+    synonyms: [failed syncs, sync errors, sync reliability, sync health]
+    maps_to_type: metric
+    maps_to: sync_success_rate
+    guidance: Failure rate = 1 - sync_success_rate. Break down by error_type with sync_runs.
+
+  - term: data freshness
+    synonyms: [stale data, sync latency, how fresh]
+    maps_to_type: metric
+    maps_to: median_minutes_to_first_sync
+    guidance: >
+      Only time-to-first-sync is modeled. There is no per-record latency metric;
+      say so if asked about ongoing sync latency.
+
+  - term: churn risk
+    synonyms: [at-risk customers, accounts at risk, health score, unhealthy customers]
+    maps_to_type: table
+    maps_to: customer_health_daily
+    guidance: >
+      No single health score is governed. Use the signals: falling
+      billable_accounts, rising relink_needed_share, sync_failure_rate_7d and
+      open_issues. Say which signals you used.
+
+  - term: cross-sell
+    synonyms: [upsell, expansion opportunity, whitespace]
+    maps_to_type: table
+    maps_to: dim_customer
+    guidance: Product adoption flags are uses_unified, uses_agent_handler, uses_gateway.
+
+  - term: gateway revenue
+    synonyms: [gateway margin, llm revenue, gateway take, routing revenue]
+    maps_to_type: metric
+    maps_to: gateway_net_revenue_usd
+    guidance: gateway_billed_usd includes passed-through provider cost and is not revenue.
+
+  - term: byok
+    synonyms: [bring your own key, own api key, customer key]
+    maps_to_type: column
+    maps_to: fct_llm_requests.is_byok
+    guidance: BYOK requests earn $0.05 per million tokens instead of a 5% markup.
+
+  - term: dlp
+    synonyms: [data loss prevention, blocked tool calls, redaction]
+    maps_to_type: metric
+    maps_to: dlp_block_rate
+
+  - term: plan
+    synonyms: [tier, pricing tier, package]
+    maps_to_type: column
+    maps_to: dim_customer.current_plan
+    guidance: Current plan only. The plan at invoice time is fct_invoice_lines.plan.
+
+  - term: revenue
+    synonyms: [sales, billings, invoiced amount, monthly revenue]
+    maps_to_type: metric
+    maps_to: invoiced_revenue_usd
+
+  - term: arr
+    synonyms: [annual recurring revenue, mrr, monthly recurring revenue, run rate]
+    maps_to_type: none
+    maps_to: null
+    guidance: >
+      Not governed. Do not compute it. Offer invoiced_revenue_usd by month and
+      say ARR/MRR needs a Finance definition (contract terms, usage vs commit).
+
+  - term: over-billing
+    synonyms: [billing discrepancy, invoice mismatch, billing reconciliation, overcharged]
+    maps_to_type: metric
+    maps_to: billing_account_discrepancy
+    guidance: Row-level detail is in fct_billing_reconciliation.
+
+  - term: account owner
+    synonyms: [ae, account executive, rep, sales owner]
+    maps_to_type: column
+    maps_to: dim_customer.account_owner

@@ -1,0 +1,549 @@
+version: 2
+
+# Gold layer. Every column must have a description and every categorical column
+# must list its allowed values: scripts/build_serving.py fails the build otherwise,
+# and checks that the data contains no undocumented values.
+#
+# Model meta is the agent's context: grain, primary key, time column, owner,
+# and the joins it may use (meta.joins). Tests are kept only where they can fail
+# on this data; each says what would make it fail.
+
+models:
+  - name: dim_integration
+    description: The third-party systems Merge Unified connects to, one row per integration.
+    meta:
+      grain: one row per integration
+      primary_key: [integration_slug]
+      owner: Product
+    columns:
+      - name: integration_slug
+        description: Canonical integration identifier, e.g. workday, netsuite.
+      - name: display_name
+        description: Human-readable integration name, e.g. Workday, NetSuite.
+      - name: integration_category
+        description: Unified API category the integration belongs to.
+        meta:
+          allowed_values: [hris, ats, accounting, crm, ticketing, filestorage]
+      - name: auth_type
+        description: How an end user authenticates the connection in Merge Link.
+        meta:
+          allowed_values: [oauth, api_key, service_user, token, partner]
+
+  - name: dim_customer
+    description: >
+      Merge's customers (companies building on Merge), one row per customer.
+      Excludes Merge's internal sandbox org. Plan is the current plan; plan
+      history is in invoices.
+    meta:
+      grain: one row per Merge customer
+      primary_key: [customer_id]
+      owner: RevOps
+    columns:
+      - name: customer_id
+        description: Merge organization ID, e.g. cus_0001.
+      - name: customer_name
+        description: Customer company name.
+      - name: primary_use_case
+        description: What the customer builds with Merge.
+        meta:
+          allowed_values: [hr_tech, spend_management, compliance, revenue_tools, ai_assistant, recruiting]
+      - name: current_plan
+        description: Current Merge plan.
+        meta:
+          allowed_values: [free, launch, professional, enterprise]
+      - name: segment
+        description: Sales segment from Salesforce; null for self-serve customers not in Salesforce.
+        meta:
+          allowed_values: [Enterprise, Mid-Market, SMB]
+      - name: region
+        description: Sales region from Salesforce; null when the customer is not in Salesforce.
+        meta:
+          allowed_values: [NA, EMEA, APAC]
+      - name: account_owner
+        description: Salesforce account owner (account executive); null when not in Salesforce.
+        meta:
+          free_text: true
+      - name: sf_account_id
+        description: Salesforce account ID of the current (non-stale) record.
+      - name: customer_since
+        description: Date the Merge organization was created.
+      - name: uses_unified
+        description: True if the customer has activated Merge Unified.
+      - name: uses_agent_handler
+        description: True if the customer has activated Agent Handler.
+      - name: uses_gateway
+        description: True if the customer has activated Gateway.
+      - name: agent_handler_activated_on
+        description: Date Agent Handler was activated; null if never.
+      - name: gateway_activated_on
+        description: Date Gateway was activated; null if never.
+
+  - name: dim_linked_account
+    description: >
+      One row per linked account: a single end-customer connection to one
+      third-party system (e.g. Acme's Workday), created through Merge Link.
+    meta:
+      grain: one row per linked account
+      primary_key: [linked_account_id]
+      owner: Product
+      joins:
+        - {to: dim_customer, key: customer_id, cardinality: many_to_one}
+        - {to: dim_integration, key: integration_slug, cardinality: many_to_one}
+    columns:
+      - name: linked_account_id
+        description: Linked account ID, e.g. la_000123.
+      - name: customer_id
+        description: Merge customer that owns the connection.
+      - name: integration_slug
+        description: Integration the account connects to.
+      - name: integration_category
+        description: Category of the integration.
+        meta:
+          allowed_values: [hris, ats, accounting, crm, ticketing, filestorage]
+      - name: is_test_account
+        description: True for test linked accounts, which are never billable.
+      - name: created_at
+        description: When the end user first submitted credentials in Merge Link.
+      - name: first_linked_at
+        description: When the account first reached complete status; null if it never linked.
+      - name: deleted_at
+        description: When the account was deleted; null if it still exists.
+      - name: current_status
+        description: Latest status of the account.
+        meta:
+          allowed_values: [incomplete, complete, relink_needed, deleted]
+
+  - name: fct_linked_account_daily
+    description: >
+      Daily snapshot of every linked account that exists (not deleted), with its
+      status at the end of the day. SEMI-ADDITIVE: count accounts on one day
+      (e.g. the last day of a month); never sum counts across days.
+    meta:
+      grain: one row per linked account per day
+      primary_key: [linked_account_id, date_day]
+      time_column: date_day
+      owner: Finance
+      joins:
+        - {to: dim_customer, key: customer_id, cardinality: many_to_one}
+        - {to: dim_integration, key: integration_slug, cardinality: many_to_one}
+        - {to: dim_linked_account, key: linked_account_id, cardinality: many_to_one}
+    data_tests:
+      - unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [linked_account_id, date_day]
+          config:
+            meta:
+              fails_when: >
+                The interval-to-day join uses inclusive bounds. Raw has thousands of
+                same-day status changes (every new connection goes incomplete ->
+                complete within seconds, plus flaps logged at one timestamp), so an
+                off-by-one produces two rows for that account-day.
+    columns:
+      - name: date_day
+        description: Snapshot date; status is as of the end of this day (UTC).
+      - name: linked_account_id
+        description: Linked account ID.
+      - name: customer_id
+        description: Merge customer that owns the connection.
+      - name: integration_slug
+        description: Integration the account connects to.
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_integration')
+                field: integration_slug
+              config:
+                meta:
+                  fails_when: >
+                    Slug normalization misses a spelling. Raw arrives as 'Workday',
+                    ' WORKDAY ', 'QuickBooksOnline' and the legacy alias 'successfactors'.
+      - name: integration_category
+        description: Category of the integration.
+        meta:
+          allowed_values: [hris, ats, accounting, crm, ticketing, filestorage]
+      - name: status
+        description: Status at end of day. Deleted accounts have no rows after deletion.
+        meta:
+          allowed_values: [incomplete, complete, relink_needed]
+      - name: is_test_account
+        description: True for test linked accounts.
+      - name: is_billable
+        description: >
+          Finance's billing definition: a non-test account whose status is
+          complete OR relink_needed. Broken connections are still billed.
+      - name: is_healthy
+        description: >
+          Product's health definition: a non-test account whose status is
+          complete. Excludes relink_needed, unlike is_billable.
+
+  - name: fct_link_sessions
+    description: >
+      One row per Merge Link session (an end user trying to connect a system).
+      Funnel: opened -> integration_selected -> credentials_submitted -> linked
+      -> first_sync_complete.
+    meta:
+      grain: one row per Merge Link session
+      primary_key: [session_id]
+      time_column: session_date
+      owner: Product
+      joins:
+        - {to: dim_customer, key: customer_id, cardinality: many_to_one}
+        - {to: dim_integration, key: integration_slug, cardinality: many_to_one}
+    columns:
+      - name: session_id
+        description: Merge Link session ID.
+      - name: customer_id
+        description: Merge customer whose product embedded Merge Link.
+      - name: integration_slug
+        description: Integration the end user selected; null if they never selected one.
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_integration')
+                field: integration_slug
+              config:
+                meta:
+                  fails_when: Slug normalization misses a spelling in Merge Link beacons.
+      - name: integration_category
+        description: Category of the selected integration.
+        meta:
+          allowed_values: [hris, ats, accounting, crm, ticketing, filestorage]
+      - name: started_at
+        description: Timestamp of the first beacon in the session.
+      - name: session_date
+        description: Date the session started.
+      - name: furthest_step
+        description: Furthest funnel step the session reached.
+        meta:
+          allowed_values: [opened, integration_selected, credentials_submitted, linked, first_sync_complete]
+      - name: furthest_step_rank
+        description: Furthest step as a number, 1 (opened) to 5 (first_sync_complete).
+      - name: reached_integration_selected
+        description: True if the end user picked an integration.
+      - name: reached_credentials_submitted
+        description: True if the end user submitted credentials.
+      - name: reached_linked
+        description: True if the connection was established.
+      - name: reached_first_sync
+        description: True if the first data sync finished.
+      - name: error_code
+        description: Error shown when credentials failed; null otherwise.
+        meta:
+          allowed_values: [invalid_tenant_domain, insufficient_permissions, invalid_credentials, mfa_timeout]
+      - name: linked_account_id
+        description: Linked account created by the session; null if credentials were never submitted.
+      - name: minutes_to_first_sync
+        description: Minutes from linked to first sync complete.
+
+  - name: fct_sync_runs
+    description: One row per scheduled sync of a linked account.
+    meta:
+      grain: one row per sync run
+      primary_key: [sync_run_id]
+      time_column: run_date
+      owner: Engineering
+      joins:
+        - {to: dim_customer, key: customer_id, cardinality: many_to_one}
+        - {to: dim_integration, key: integration_slug, cardinality: many_to_one}
+        - {to: dim_linked_account, key: linked_account_id, cardinality: many_to_one}
+    columns:
+      - name: sync_run_id
+        description: Sync run ID.
+      - name: linked_account_id
+        description: Linked account that was synced.
+      - name: customer_id
+        description: Merge customer that owns the linked account.
+      - name: integration_slug
+        description: Integration that was synced.
+      - name: integration_category
+        description: Category of the integration.
+        meta:
+          allowed_values: [hris, ats, accounting, crm, ticketing, filestorage]
+      - name: is_test_account
+        description: True when the run was for a test linked account.
+      - name: started_at
+        description: When the run started.
+      - name: run_date
+        description: Date the run started.
+      - name: finished_at
+        description: When the run finished, as reported by the worker clock.
+      - name: status
+        description: Outcome of the run.
+        meta:
+          allowed_values: [success, failed, partial]
+      - name: error_type
+        description: Why the run failed or was partial; null on success.
+        meta:
+          allowed_values: [auth_expired, rate_limited, upstream_5xx, timeout, permission_denied]
+      - name: records_synced
+        description: Records written in the run.
+      - name: duration_seconds
+        description: Run length in seconds; null when the worker clock was skewed.
+        data_tests:
+          - expression_is_true:
+              arguments:
+                expression: "duration_seconds >= 0"
+                where_clause: "duration_seconds is not null"
+              config:
+                meta:
+                  fails_when: >
+                    Clock-skewed runs (finished before started, present in raw) are
+                    not nulled out, producing negative durations.
+      - name: has_clock_skew
+        description: True when the reported finish time is before the start time.
+
+  - name: fct_issues
+    description: One row per integration issue Merge detected on a linked account.
+    meta:
+      grain: one row per issue
+      primary_key: [issue_id]
+      time_column: opened_date
+      owner: Customer Success
+      joins:
+        - {to: dim_customer, key: customer_id, cardinality: many_to_one}
+        - {to: dim_integration, key: integration_slug, cardinality: many_to_one}
+        - {to: dim_linked_account, key: linked_account_id, cardinality: many_to_one}
+    columns:
+      - name: issue_id
+        description: Issue ID.
+      - name: linked_account_id
+        description: Linked account with the issue.
+      - name: customer_id
+        description: Merge customer that owns the linked account.
+      - name: integration_slug
+        description: Integration with the issue.
+      - name: integration_category
+        description: Category of the integration.
+        meta:
+          allowed_values: [hris, ats, accounting, crm, ticketing, filestorage]
+      - name: issue_type
+        description: Kind of issue.
+        meta:
+          allowed_values: [relink_needed, missing_permissions]
+      - name: opened_at
+        description: When the issue was detected.
+      - name: opened_date
+        description: Date the issue was detected.
+      - name: resolved_at
+        description: When the issue was resolved; null if still open at the data cut-off.
+      - name: is_open
+        description: True if unresolved at the data cut-off.
+      - name: hours_to_resolve
+        description: Hours from detection to resolution; null if open.
+
+  - name: fct_tool_calls
+    description: One row per Agent Handler tool call in production (sandbox traffic excluded).
+    meta:
+      grain: one row per tool call
+      primary_key: [call_id]
+      time_column: call_date
+      owner: Product
+      joins:
+        - {to: dim_customer, key: customer_id, cardinality: many_to_one}
+    columns:
+      - name: call_id
+        description: Tool call ID.
+      - name: customer_id
+        description: Merge customer whose agent made the call.
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_customer')
+                field: customer_id
+              config:
+                meta:
+                  fails_when: >
+                    Sandbox traffic leaks into production. Raw includes Merge's internal
+                    sandbox org, which is filtered only by the environment flag.
+      - name: agent_id
+        description: The customer's agent that made the call.
+      - name: tool_pack
+        description: Tool Pack (scoped tool bundle) the call ran under.
+        meta:
+          allowed_values: [support-agent, sales-agent, eng-agent, internal-search]
+      - name: connector
+        description: Third-party connector called.
+        meta:
+          allowed_values: [slack, jira, salesforce, github, google_drive, hubspot, notion, zendesk, linear]
+      - name: tool_name
+        description: Tool invoked on the connector, e.g. post_message.
+      - name: tool_kind
+        description: Whether the tool reads or writes data.
+        meta:
+          allowed_values: [read, write]
+      - name: status
+        description: Outcome. blocked_dlp means data-loss-prevention rules stopped the call.
+        meta:
+          allowed_values: [ok, error, blocked_dlp]
+      - name: latency_ms
+        description: Call latency in milliseconds.
+      - name: credits
+        description: Credits consumed (read = 1, write = 2). Billed at $0.012 per credit.
+      - name: called_at
+        description: When the call was made.
+      - name: call_date
+        description: Date of the call.
+
+  - name: fct_llm_requests
+    description: >
+      One row per production Gateway LLM request (retries collapsed, sandbox
+      excluded). Merge earns a 5% markup on provider cost, or a $0.05 per million
+      token fee when the customer brings their own key (BYOK).
+    meta:
+      grain: one row per Gateway request
+      primary_key: [request_id]
+      time_column: request_date
+      owner: Finance
+      joins:
+        - {to: dim_customer, key: customer_id, cardinality: many_to_one}
+    columns:
+      - name: request_id
+        description: Gateway request ID.
+      - name: customer_id
+        description: Merge customer that sent the request.
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('dim_customer')
+                field: customer_id
+              config:
+                meta:
+                  fails_when: Sandbox traffic from Merge's internal org leaks into production.
+      - name: requested_model
+        description: Model the customer asked for (provider/model).
+        meta:
+          allowed_values: [anthropic/claude-sonnet, anthropic/claude-haiku, openai/gpt-large, openai/gpt-mini, google/gemini-pro, google/gemini-flash, mistral/mistral-large]
+      - name: served_model
+        description: Model that answered; differs from requested_model on failover.
+        meta:
+          allowed_values: [anthropic/claude-sonnet, anthropic/claude-haiku, openai/gpt-large, openai/gpt-mini, google/gemini-pro, google/gemini-flash, mistral/mistral-large]
+      - name: provider
+        description: Provider of the served model.
+        meta:
+          allowed_values: [anthropic, openai, google, mistral]
+      - name: is_failover
+        description: True if Gateway routed to a different model than requested.
+      - name: is_byok
+        description: True if the customer used their own provider key (bring your own key).
+      - name: input_tokens
+        description: Prompt tokens.
+      - name: output_tokens
+        description: Completion tokens.
+      - name: total_tokens
+        description: input_tokens + output_tokens.
+      - name: provider_list_cost_usd
+        description: List price of the tokens at the served model's provider.
+      - name: merge_cogs_usd
+        description: What Merge paid the provider; zero for BYOK requests.
+      - name: billed_usd
+        description: What Merge billed the customer for the request.
+      - name: net_revenue_usd
+        description: billed_usd - merge_cogs_usd; Merge's take on the request.
+      - name: latency_ms
+        description: End-to-end latency in milliseconds.
+      - name: requested_at
+        description: When the request was made.
+      - name: request_date
+        description: Date of the request.
+
+  - name: fct_invoice_lines
+    description: Invoice lines from the billing system, one per customer, product and month.
+    meta:
+      grain: one row per customer per product per invoice month
+      primary_key: [invoice_line_id]
+      time_column: invoice_month
+      owner: Finance
+      joins:
+        - {to: dim_customer, key: customer_id, cardinality: many_to_one}
+    columns:
+      - name: invoice_line_id
+        description: Invoice line ID.
+      - name: customer_id
+        description: Customer invoiced.
+      - name: invoice_month
+        description: First day of the month being billed.
+      - name: product
+        description: Product billed.
+        meta:
+          allowed_values: [unified, agent_handler, gateway]
+      - name: plan
+        description: Plan in effect at month end.
+        meta:
+          allowed_values: [free, launch, professional, enterprise]
+      - name: quantity
+        description: Billed units. Unified = linked accounts; Agent Handler = credits; Gateway = tokens.
+      - name: amount_usd
+        description: Invoiced amount in USD.
+      - name: issued_at
+        description: When the invoice was issued.
+
+  - name: fct_billing_reconciliation
+    description: >
+      Unified invoices compared with the warehouse's month-end billable account
+      count. A non-zero account_difference means billing and the warehouse
+      disagree on how many accounts to charge for.
+    meta:
+      grain: one row per customer per invoice month (Unified only)
+      primary_key: [customer_id, invoice_month]
+      time_column: invoice_month
+      owner: Finance
+      joins:
+        - {to: dim_customer, key: customer_id, cardinality: many_to_one}
+    data_tests:
+      - expression_is_true:
+          arguments:
+            expression: "account_difference = 0"
+          config:
+            severity: warn
+            meta:
+              fails_when: >
+                The billing system invoices a different number of accounts than the
+                warehouse counts. Currently warns: Brightline Benefits was invoiced
+                for its test accounts in Sep and Oct 2026.
+    columns:
+      - name: customer_id
+        description: Customer invoiced.
+      - name: invoice_month
+        description: First day of the month being billed.
+      - name: invoiced_accounts
+        description: Linked accounts the billing system charged for.
+      - name: modeled_billable_accounts
+        description: Billable accounts (is_billable) in the warehouse on the last day of the month.
+      - name: account_difference
+        description: invoiced_accounts - modeled_billable_accounts. Positive means over-billed.
+      - name: invoiced_amount_usd
+        description: Unified amount invoiced for the month.
+
+  - name: customer_health_daily
+    description: >
+      One row per Unified customer per day: connection health, 7-day sync
+      reliability and open issues. Account columns are snapshots (do not sum
+      across days).
+    meta:
+      grain: one row per Unified customer per day
+      primary_key: [customer_id, date_day]
+      time_column: date_day
+      owner: Customer Success
+      joins:
+        - {to: dim_customer, key: customer_id, cardinality: many_to_one}
+    columns:
+      - name: date_day
+        description: Snapshot date.
+      - name: customer_id
+        description: Merge customer.
+      - name: billable_accounts
+        description: Billable linked accounts at end of day.
+      - name: healthy_accounts
+        description: Healthy (complete, non-test) linked accounts at end of day.
+      - name: relink_needed_accounts
+        description: Non-test accounts needing relink at end of day.
+      - name: relink_needed_share
+        description: relink_needed_accounts / billable_accounts; null when there are none.
+      - name: sync_runs_7d
+        description: Non-test sync runs in the 7 days ending on date_day.
+      - name: failed_sync_runs_7d
+        description: Failed non-test sync runs in the 7 days ending on date_day.
+      - name: sync_failure_rate_7d
+        description: failed_sync_runs_7d / sync_runs_7d.
+      - name: open_issues
+        description: Issues open at end of day.

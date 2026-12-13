@@ -1,0 +1,46 @@
+version: 2
+
+# Tests here exist only where the raw source really contains the defect the
+# staging model removes. scripts/check_tests_can_fail.py proves each defect is
+# present in raw, so each test would fail if its transform were removed.
+
+models:
+  - name: stg_app__linked_account_events
+    description: Linked-account status changes, de-duplicated, with canonical integration slugs.
+    columns:
+      - name: event_id
+        data_tests:
+          - unique:
+              config:
+                meta:
+                  fails_when: "CDC re-delivery is not de-duplicated (raw has duplicate event_id rows)."
+
+  - name: stg_link__session_events
+    description: Merge Link beacons, de-duplicated, with a numeric funnel step rank.
+    columns:
+      - name: event_id
+        data_tests:
+          - unique:
+              config:
+                meta:
+                  fails_when: "Re-sent beacons are not de-duplicated (raw has duplicate event_id rows)."
+
+  - name: stg_gateway__requests
+    description: Production Gateway requests, one row per request_id.
+    columns:
+      - name: request_id
+        data_tests:
+          - unique:
+              config:
+                meta:
+                  fails_when: "Client retries logged twice are not collapsed; revenue would be double counted."
+
+  - name: stg_crm__accounts
+    description: One Salesforce account per Merge customer (latest record wins).
+    columns:
+      - name: customer_id
+        data_tests:
+          - unique:
+              config:
+                meta:
+                  fails_when: "Stale duplicate Salesforce records are not removed; dim_customer would fan out."

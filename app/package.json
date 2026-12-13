@@ -1,0 +1,31 @@
+{
+  "name": "merge-data-agent",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "mcp": "tsx mcp/server.ts",
+    "eval:engine": "tsx scripts/eval-engine.ts",
+    "eval:agent": "tsx scripts/eval-agent.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.20.0",
+    "@duckdb/node-api": "2.0.1-r.1",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "next": "^16.5.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1",
+    "yaml": "^2.8.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24",
+    "@types/react": "^19",
+    "tsx": "^4.23.16",
+    "typescript": "^5.9.0"
+  }
+}

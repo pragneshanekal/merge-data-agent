@@ -1,0 +1,35 @@
+version: 2
+
+sources:
+  - name: raw
+    schema: raw
+    description: Landing zone. Every column arrives as VARCHAR; staging models cast and clean.
+    tables:
+      - name: app_customers
+        description: Merge organizations (Merge's customers) from the application database.
+      - name: billing_subscriptions
+        description: Plan history per customer from the billing system.
+      - name: app_product_activations
+        description: When each customer turned on Unified, Agent Handler, or Gateway.
+      - name: app_linked_account_events
+        description: >
+          Change-data-capture log of linked-account status changes. Delivery is
+          at-least-once, so the same event_id can arrive more than once. `lsn` is
+          the log sequence number and is the only reliable order for events that
+          share a timestamp.
+      - name: app_sync_runs
+        description: One row per scheduled sync of a linked account.
+      - name: app_issues
+        description: Integration issues Merge detects on a linked account.
+      - name: link_session_events
+        description: >
+          Merge Link frontend beacons. Beacons can be re-sent (duplicate event_id)
+          and some intermediate steps are never received.
+      - name: agent_handler_tool_calls
+        description: Agent Handler tool-call log, including sandbox traffic.
+      - name: gateway_requests
+        description: Gateway request log. Client retries can be logged twice under one request_id.
+      - name: billing_invoice_lines
+        description: Invoice lines produced by the billing system, one per customer, product, and month.
+      - name: crm_accounts
+        description: Salesforce accounts. Some customers have a stale duplicate record.

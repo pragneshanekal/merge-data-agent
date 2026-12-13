@@ -1,0 +1,28 @@
+integration_slug,display_name,category,auth_type
+workday,Workday,hris,service_user
+bamboohr,BambooHR,hris,api_key
+rippling,Rippling,hris,oauth
+adp_workforce_now,ADP Workforce Now,hris,partner
+gusto,Gusto,hris,oauth
+hibob,HiBob,hris,service_user
+sap_successfactors,SAP SuccessFactors,hris,oauth
+ukg_pro,UKG Pro,hris,service_user
+greenhouse,Greenhouse,ats,api_key
+lever,Lever,ats,oauth
+ashby,Ashby,ats,api_key
+workable,Workable,ats,api_key
+netsuite,NetSuite,accounting,token
+quickbooks_online,QuickBooks Online,accounting,oauth
+xero,Xero,accounting,oauth
+sage_intacct,Sage Intacct,accounting,service_user
+salesforce,Salesforce,crm,oauth
+hubspot,HubSpot,crm,oauth
+pipedrive,Pipedrive,crm,oauth
+jira,Jira,ticketing,oauth
+zendesk,Zendesk,ticketing,oauth
+linear,Linear,ticketing,oauth
+servicenow,ServiceNow,ticketing,service_user
+google_drive,Google Drive,filestorage,oauth
+sharepoint,SharePoint,filestorage,oauth
+box,Box,filestorage,oauth
+dropbox,Dropbox,filestorage,oauth

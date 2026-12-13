@@ -1,0 +1,14 @@
+.venv/
+warehouse/
+dbt/target/
+dbt/logs/
+dbt/dbt_packages/
+logs/
+app/node_modules/
+app/.next/
+app/next-env.d.ts
+app/*.tsbuildinfo
+app/.env*.local
+evals/results/
+.DS_Store
+dbt/.user.yml

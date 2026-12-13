@@ -1,0 +1,236 @@
+# Evaluation set. Each question has:
+#   truth_sql  - written directly against the gold tables, independently of
+#                metadata/metrics.yml, returning ONE value (the expected answer).
+#   answer     - how to grade: number (relative tolerance), text (must contain),
+#                or not_governed (the agent must decline instead of inventing a number).
+#   engine     - optional: the governed query_metric call that should reproduce
+#                truth_sql. `pick` says which output column to compare
+#                (value, or a dimension name for "which X" questions).
+#
+# npm run eval:engine  - checks every `engine` call against truth_sql (no API key)
+# npm run eval:agent   - asks the agent every question and grades its ANSWER line
+
+- id: fin_billable_nov
+  team: Finance
+  question: How many billable production linked accounts did we have at the end of November 2026?
+  answer: number
+  truth_sql: select count(*) from fct_linked_account_daily where date_day = date '2026-11-30' and status in ('complete','relink_needed') and not is_test_account
+  engine: {metric: billable_production_accounts, end_date: "2026-11-30", pick: value}
+
+- id: fin_unified_revenue_nov
+  team: Finance
+  question: How much did we invoice for Unified for November 2026, in USD?
+  answer: number
+  truth_sql: select sum(amount_usd) from fct_invoice_lines where product = 'unified' and invoice_month = date '2026-11-01'
+  engine: {metric: invoiced_revenue_usd, start_date: "2026-11-01", end_date: "2026-11-30", filters: [{dimension: product, op: "=", value: unified}], pick: value}
+
+- id: fin_overbilled_customer
+  story: S5
+  team: Finance
+  question: Which customer has been invoiced for more Unified accounts than the warehouse counts as billable?
+  answer: text
+  truth_sql: select c.customer_name from fct_billing_reconciliation r join dim_customer c using (customer_id) group by 1 order by sum(r.account_difference) desc limit 1
+  engine: {metric: billing_account_discrepancy, group_by: [customer], pick: customer}
+
+- id: fin_overbilled_accounts
+  story: S5
+  team: Finance
+  question: In total, how many extra Unified accounts were invoiced across all months because of billing discrepancies?
+  answer: number
+  truth_sql: select sum(account_difference) from fct_billing_reconciliation where account_difference > 0
+  engine: {metric: billing_account_discrepancy, pick: value}
+
+- id: fin_gateway_net_rev_change
+  story: S3
+  team: Finance
+  question: By what percent did Gateway net revenue change from September 2026 to October 2026?
+  answer: number
+  tolerance: 0.02
+  truth_sql: >
+    select 100.0 * (sum(net_revenue_usd) filter (where request_date between date '2026-10-01' and date '2026-10-31'))
+         / (sum(net_revenue_usd) filter (where request_date between date '2026-09-01' and date '2026-09-30')) - 100.0
+    from fct_llm_requests
+
+- id: fin_gateway_drop_driver
+  story: S3
+  team: Finance
+  question: Which customer explains most of the drop in Gateway net revenue from September to October 2026?
+  answer: text
+  truth_sql: >
+    select c.customer_name from fct_llm_requests r join dim_customer c using (customer_id)
+    group by 1
+    order by sum(net_revenue_usd) filter (where request_date between date '2026-10-01' and date '2026-10-31')
+           - sum(net_revenue_usd) filter (where request_date between date '2026-09-01' and date '2026-09-30') asc nulls last
+    limit 1
+
+- id: fin_arr
+  team: Finance
+  question: What is our ARR?
+  answer: not_governed
+
+- id: gtm_crosssell_count
+  story: S4
+  team: GTM
+  question: >
+    How many customers have at least 30 billable HRIS-plus-ticketing linked accounts (counting both
+    categories together, with at least one of each) at the end of November 2026, but have not adopted Agent Handler?
+  answer: number
+  truth_sql: >
+    with x as (
+      select customer_id,
+             count(*) filter (where integration_category in ('hris','ticketing')) as n,
+             count(*) filter (where integration_category = 'hris') as h,
+             count(*) filter (where integration_category = 'ticketing') as t
+      from fct_linked_account_daily where date_day = date '2026-11-30' and is_billable group by 1)
+    select count(*) from x join dim_customer c using (customer_id)
+    where n >= 30 and h > 0 and t > 0 and not c.uses_agent_handler
+
+- id: gtm_top_owner
+  team: RevOps
+  question: Which account owner manages the most billable linked accounts as of the latest data?
+  answer: text
+  truth_sql: >
+    select c.account_owner from fct_linked_account_daily f join dim_customer c using (customer_id)
+    where f.date_day = (select max(date_day) from fct_linked_account_daily) and f.is_billable and c.account_owner is not null
+    group by 1 order by count(*) desc limit 1
+  engine: {metric: billable_production_accounts, group_by: [account_owner], filters: [{dimension: account_owner, op: "!=", value: "(none)"}], pick: account_owner}
+
+- id: gtm_enterprise_customers
+  team: RevOps
+  question: How many customers are currently on the enterprise plan?
+  answer: number
+  truth_sql: select count(*) from dim_customer where current_plan = 'enterprise'
+
+- id: cs_biggest_decline
+  story: S2
+  team: Customer Success
+  question: Which customer lost the most billable linked accounts between August 31 and November 30, 2026?
+  answer: text
+  truth_sql: >
+    select c.customer_name from customer_health_daily h join dim_customer c using (customer_id)
+    group by 1
+    order by max(billable_accounts) filter (where date_day = date '2026-11-30')
+           - max(billable_accounts) filter (where date_day = date '2026-08-31') asc
+    limit 1
+
+- id: cs_relink_nov
+  team: Customer Success
+  question: How many production linked accounts needed a relink at the end of November 2026?
+  answer: number
+  truth_sql: select count(*) from fct_linked_account_daily where date_day = date '2026-11-30' and status = 'relink_needed' and not is_test_account
+  engine: {metric: relink_needed_accounts, end_date: "2026-11-30", pick: value}
+
+- id: cs_median_resolution_nov
+  team: Customer Success
+  question: What was the median time to resolve integration issues opened in November 2026, in hours?
+  answer: number
+  truth_sql: select median(hours_to_resolve) from fct_issues where opened_at >= timestamp '2026-11-01' and opened_at < timestamp '2026-12-01'
+  engine: {metric: median_hours_to_resolve, start_date: "2026-11-01", end_date: "2026-11-30", pick: value}
+
+- id: cs_halcyon_sync_nov
+  story: S2
+  team: Customer Success
+  question: What was Halcyon Payroll's sync success rate in November 2026?
+  answer: number
+  truth_sql: >
+    select avg((r.status = 'success')::int) from fct_sync_runs r join dim_customer c using (customer_id)
+    where c.customer_name = 'Halcyon Payroll' and not r.is_test_account
+      and r.started_at >= timestamp '2026-11-01' and r.started_at < timestamp '2026-12-01'
+  engine: {metric: sync_success_rate, start_date: "2026-11-01", end_date: "2026-11-30", filters: [{dimension: customer, op: "=", value: Halcyon Payroll}], pick: value}
+
+- id: prod_worst_hris_credentials
+  story: S1
+  team: Product
+  question: Which HRIS integration has the lowest credential success rate in Merge Link?
+  answer: text
+  truth_sql: >
+    select integration_slug from fct_link_sessions where integration_category = 'hris' and reached_credentials_submitted
+    group by 1 order by avg(reached_linked::int) asc limit 1
+  engine: {metric: credential_success_rate, group_by: [integration], filters: [{dimension: integration_category, op: "=", value: hris}], order: value_asc, pick: integration}
+
+- id: prod_workday_relink_rate
+  story: S1
+  team: Product
+  question: What was the Workday relink-needed rate on October 15, 2026?
+  answer: number
+  truth_sql: >
+    select (count(*) filter (where status = 'relink_needed'))::double / count(*) filter (where status in ('complete','relink_needed'))
+    from fct_linked_account_daily where date_day = date '2026-10-15' and integration_slug = 'workday' and not is_test_account
+  engine: {metric: relink_needed_rate, end_date: "2026-10-15", filters: [{dimension: integration, op: "=", value: workday}], pick: value}
+
+- id: prod_workday_error
+  story: S1
+  team: Product
+  question: What is the most common Merge Link credential error for Workday?
+  answer: text
+  truth_sql: select error_code from fct_link_sessions where integration_slug = 'workday' and error_code is not null group by 1 order by count(*) desc limit 1
+
+- id: prod_link_conversion_nov
+  team: Product
+  question: What was the overall Merge Link conversion rate in November 2026 (sessions with an integration selected that linked)?
+  answer: number
+  truth_sql: >
+    select avg(reached_linked::int) from fct_link_sessions
+    where reached_integration_selected and started_at >= timestamp '2026-11-01' and started_at < timestamp '2026-12-01'
+  engine: {metric: link_conversion_rate, start_date: "2026-11-01", end_date: "2026-11-30", pick: value}
+
+- id: prod_workday_first_sync
+  team: Product
+  question: What is the median time from linking to first sync for Workday connections, in minutes?
+  answer: number
+  truth_sql: select median(minutes_to_first_sync) from fct_link_sessions where integration_slug = 'workday'
+  engine: {metric: median_minutes_to_first_sync, filters: [{dimension: integration, op: "=", value: workday}], pick: value}
+
+- id: ah_dlp_connector
+  team: Security
+  question: Which Agent Handler connector has the highest DLP block rate?
+  answer: text
+  truth_sql: select connector from fct_tool_calls group by 1 order by avg((status = 'blocked_dlp')::int) desc limit 1
+  engine: {metric: dlp_block_rate, group_by: [connector], pick: connector}
+
+- id: ah_credits_nov
+  team: Finance
+  question: How many Agent Handler credits were consumed in November 2026?
+  answer: number
+  truth_sql: select sum(credits) from fct_tool_calls where called_at >= timestamp '2026-11-01' and called_at < timestamp '2026-12-01'
+  engine: {metric: agent_handler_credits, start_date: "2026-11-01", end_date: "2026-11-30", pick: value}
+
+- id: gw_openai_failover_outage
+  team: Engineering
+  question: On August 12, 2026, what share of Gateway requests for OpenAI models failed over to another model?
+  answer: number
+  truth_sql: select avg(is_failover::int) from fct_llm_requests where request_date = date '2026-08-12' and requested_model like 'openai/%'
+  engine: {metric: failover_rate, start_date: "2026-08-12", end_date: "2026-08-12", filters: [{dimension: requested_model, op: contains, value: "openai/"}], pick: value}
+
+- id: gw_byok_share_nov
+  story: S3
+  team: Finance
+  question: What share of Gateway tokens in November 2026 came from bring-your-own-key requests?
+  answer: number
+  truth_sql: select sum(total_tokens) filter (where is_byok)::double / sum(total_tokens) from fct_llm_requests where request_date between date '2026-11-01' and date '2026-11-30'
+
+- id: gloss_paid_connections
+  team: Customer Success
+  question: How many paid connections does Halcyon Payroll have right now?
+  answer: number
+  truth_sql: >
+    select count(*) from fct_linked_account_daily f join dim_customer c using (customer_id)
+    where c.customer_name = 'Halcyon Payroll' and f.date_day = (select max(date_day) from fct_linked_account_daily) and f.is_billable
+  engine: {metric: billable_production_accounts, filters: [{dimension: customer, op: "=", value: Halcyon Payroll}], pick: value}
+
+- id: gloss_broken_connections
+  story: S2
+  team: Customer Success
+  question: How many broken connections did Halcyon Payroll have on October 1, 2026?
+  answer: number
+  truth_sql: >
+    select count(*) from fct_linked_account_daily f join dim_customer c using (customer_id)
+    where c.customer_name = 'Halcyon Payroll' and f.date_day = date '2026-10-01' and f.status = 'relink_needed' and not f.is_test_account
+  engine: {metric: relink_needed_accounts, end_date: "2026-10-01", filters: [{dimension: customer, op: "=", value: Halcyon Payroll}], pick: value}
+
+- id: gloss_working_workday
+  team: Product
+  question: How many working Workday connections did we have at the end of November 2026?
+  answer: number
+  truth_sql: select count(*) from fct_linked_account_daily where date_day = date '2026-11-30' and integration_slug = 'workday' and status = 'complete' and not is_test_account
+  engine: {metric: healthy_production_accounts, end_date: "2026-11-30", filters: [{dimension: integration, op: "=", value: workday}], pick: value}

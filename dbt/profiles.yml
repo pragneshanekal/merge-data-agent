@@ -1,0 +1,7 @@
+merge_analytics:
+  target: dev
+  outputs:
+    dev:
+      type: duckdb
+      path: ../warehouse/merge.duckdb
+      threads: 4

@@ -1,0 +1,299 @@
+# Governed metric registry. The agent answers numeric questions only through
+# these definitions (or says it used ad-hoc SQL). scripts/build_serving.py
+# validates every metric against the built models: model, time column,
+# dimensions and expression must all resolve, or the build fails.
+#
+# aggregation:
+#   flow      - additive over time; the expression is aggregated over every row in the period.
+#   snapshot  - semi-additive; the expression is evaluated on the LAST day of each period
+#               (or the end of the requested range). Never summed across days.
+
+dimensions:
+  customer:           {join: dim_customer, column: customer_name, description: Merge customer name}
+  customer_id:        {column: customer_id, description: Merge customer ID}
+  plan:               {join: dim_customer, column: current_plan, description: Customer's current plan}
+  segment:            {join: dim_customer, column: segment, description: Salesforce segment}
+  region:             {join: dim_customer, column: region, description: Salesforce region}
+  account_owner:      {join: dim_customer, column: account_owner, description: Salesforce account owner}
+  use_case:           {join: dim_customer, column: primary_use_case, description: What the customer builds with Merge}
+  integration:        {column: integration_slug, description: Third-party integration, e.g. workday}
+  integration_category: {column: integration_category, description: Unified API category, e.g. hris}
+  status:             {column: status, description: Status or outcome column of the fact}
+  error_type:         {column: error_type, description: Sync failure reason}
+  error_code:         {column: error_code, description: Merge Link credential error}
+  issue_type:         {column: issue_type, description: Kind of integration issue}
+  connector:          {column: connector, description: Agent Handler connector, e.g. slack}
+  tool_pack:          {column: tool_pack, description: Agent Handler Tool Pack}
+  tool_name:          {column: tool_name, description: Agent Handler tool}
+  provider:           {column: provider, description: LLM provider of the served model}
+  served_model:       {column: served_model, description: Model that answered the request}
+  requested_model:    {column: requested_model, description: Model the customer asked for}
+  is_byok:            {column: is_byok, description: Bring-your-own-key request}
+  product:            {column: product, description: Merge product on an invoice}
+
+metrics:
+  # ---------------------------------------------------------------- Unified: accounts
+  - name: billable_production_accounts
+    label: Billable production linked accounts
+    description: >
+      Non-test linked accounts in status complete OR relink_needed. This is the
+      number Merge bills Unified on. Broken (relink_needed) connections are
+      still billable.
+    owner: Finance
+    unit: count
+    model: fct_linked_account_daily
+    time_column: date_day
+    aggregation: snapshot
+    expression: count(*) filter (where is_billable)
+    dimensions: [customer, customer_id, plan, segment, region, account_owner, use_case, integration, integration_category]
+
+  - name: healthy_production_accounts
+    label: Healthy production linked accounts
+    description: >
+      Non-test linked accounts in status complete. Product's view of working
+      connections. Lower than billable_production_accounts by the accounts that
+      need relinking.
+    owner: Product
+    unit: count
+    model: fct_linked_account_daily
+    time_column: date_day
+    aggregation: snapshot
+    expression: count(*) filter (where is_healthy)
+    dimensions: [customer, customer_id, plan, segment, region, account_owner, use_case, integration, integration_category]
+
+  - name: relink_needed_accounts
+    label: Accounts needing relink
+    description: Non-test linked accounts whose connection broke and needs the end user to re-authenticate.
+    owner: Customer Success
+    unit: count
+    model: fct_linked_account_daily
+    time_column: date_day
+    aggregation: snapshot
+    expression: count(*) filter (where status = 'relink_needed' and not is_test_account)
+    dimensions: [customer, customer_id, plan, segment, region, account_owner, use_case, integration, integration_category]
+
+  - name: relink_needed_rate
+    label: Relink-needed rate
+    description: relink_needed_accounts / billable_production_accounts on the snapshot day.
+    owner: Customer Success
+    unit: ratio
+    model: fct_linked_account_daily
+    time_column: date_day
+    aggregation: snapshot
+    expression: (count(*) filter (where status = 'relink_needed' and not is_test_account))::double / nullif(count(*) filter (where is_billable), 0)
+    dimensions: [customer, customer_id, plan, segment, region, account_owner, use_case, integration, integration_category]
+
+  # ---------------------------------------------------------------- Unified: Merge Link
+  - name: link_sessions
+    label: Merge Link sessions
+    description: Merge Link sessions started (end users opening the connect flow).
+    owner: Product
+    unit: count
+    model: fct_link_sessions
+    time_column: session_date
+    aggregation: flow
+    expression: count(*)
+    dimensions: [customer, customer_id, plan, use_case, integration, integration_category, error_code]
+
+  - name: link_conversion_rate
+    label: Merge Link conversion rate
+    description: Of sessions where the end user selected an integration, the share that reached linked.
+    owner: Product
+    unit: ratio
+    model: fct_link_sessions
+    time_column: session_date
+    aggregation: flow
+    expression: (count(*) filter (where reached_linked))::double / nullif(count(*) filter (where reached_integration_selected), 0)
+    dimensions: [customer, customer_id, plan, use_case, integration, integration_category]
+
+  - name: credential_success_rate
+    label: Credential success rate
+    description: >
+      Of sessions where the end user submitted credentials, the share that
+      linked. Isolates authentication failures (wrong tenant domain, missing
+      permissions) from people abandoning the flow earlier.
+    owner: Product
+    unit: ratio
+    model: fct_link_sessions
+    time_column: session_date
+    aggregation: flow
+    expression: (count(*) filter (where reached_linked))::double / nullif(count(*) filter (where reached_credentials_submitted), 0)
+    dimensions: [customer, customer_id, plan, use_case, integration, integration_category]
+
+  - name: median_minutes_to_first_sync
+    label: Median minutes to first sync
+    description: Median minutes from a connection linking to its first sync finishing.
+    owner: Product
+    unit: minutes
+    model: fct_link_sessions
+    time_column: session_date
+    aggregation: flow
+    expression: median(minutes_to_first_sync)
+    dimensions: [customer, customer_id, plan, use_case, integration, integration_category]
+
+  # ---------------------------------------------------------------- Unified: syncs + issues
+  - name: sync_runs
+    label: Sync runs
+    description: Scheduled syncs of production (non-test) linked accounts.
+    owner: Engineering
+    unit: count
+    model: fct_sync_runs
+    time_column: run_date
+    aggregation: flow
+    expression: count(*) filter (where not is_test_account)
+    dimensions: [customer, customer_id, plan, use_case, integration, integration_category, status, error_type]
+
+  - name: sync_success_rate
+    label: Sync success rate
+    description: Share of production sync runs that succeeded fully (partial and failed count as not successful).
+    owner: Engineering
+    unit: ratio
+    model: fct_sync_runs
+    time_column: run_date
+    aggregation: flow
+    expression: (count(*) filter (where status = 'success' and not is_test_account))::double / nullif(count(*) filter (where not is_test_account), 0)
+    dimensions: [customer, customer_id, plan, use_case, integration, integration_category]
+
+  - name: issues_opened
+    label: Issues opened
+    description: Integration issues detected, counted on the day they opened.
+    owner: Customer Success
+    unit: count
+    model: fct_issues
+    time_column: opened_date
+    aggregation: flow
+    expression: count(*)
+    dimensions: [customer, customer_id, plan, use_case, integration, integration_category, issue_type]
+
+  - name: median_hours_to_resolve
+    label: Median hours to resolve an issue
+    description: Median hours from detection to resolution, for issues opened in the period and already resolved.
+    owner: Customer Success
+    unit: hours
+    model: fct_issues
+    time_column: opened_date
+    aggregation: flow
+    expression: median(hours_to_resolve)
+    dimensions: [customer, customer_id, plan, use_case, integration, integration_category, issue_type]
+
+  # ---------------------------------------------------------------- Agent Handler
+  - name: tool_calls
+    label: Agent Handler tool calls
+    description: Production tool calls made by customers' agents.
+    owner: Product
+    unit: count
+    model: fct_tool_calls
+    time_column: call_date
+    aggregation: flow
+    expression: count(*)
+    dimensions: [customer, customer_id, plan, use_case, connector, tool_pack, tool_name, status]
+
+  - name: tool_call_success_rate
+    label: Tool-call success rate
+    description: Share of production tool calls with status ok.
+    owner: Product
+    unit: ratio
+    model: fct_tool_calls
+    time_column: call_date
+    aggregation: flow
+    expression: (count(*) filter (where status = 'ok'))::double / nullif(count(*), 0)
+    dimensions: [customer, customer_id, plan, use_case, connector, tool_pack, tool_name]
+
+  - name: dlp_block_rate
+    label: DLP block rate
+    description: Share of production tool calls stopped by data-loss-prevention rules.
+    owner: Security
+    unit: ratio
+    model: fct_tool_calls
+    time_column: call_date
+    aggregation: flow
+    expression: (count(*) filter (where status = 'blocked_dlp'))::double / nullif(count(*), 0)
+    dimensions: [customer, customer_id, plan, use_case, connector, tool_pack, tool_name]
+
+  - name: agent_handler_credits
+    label: Agent Handler credits
+    description: Credits consumed by production tool calls (read = 1, write = 2).
+    owner: Finance
+    unit: count
+    model: fct_tool_calls
+    time_column: call_date
+    aggregation: flow
+    expression: sum(credits)
+    dimensions: [customer, customer_id, plan, use_case, connector, tool_pack]
+
+  # ---------------------------------------------------------------- Gateway
+  - name: gateway_tokens
+    label: Gateway tokens
+    description: Input + output tokens routed through Gateway in production.
+    owner: Product
+    unit: tokens
+    model: fct_llm_requests
+    time_column: request_date
+    aggregation: flow
+    expression: sum(total_tokens)
+    dimensions: [customer, customer_id, plan, use_case, provider, served_model, requested_model, is_byok]
+
+  - name: gateway_billed_usd
+    label: Gateway billed amount (USD)
+    description: >
+      What Merge billed for Gateway requests. Includes the provider cost Merge
+      passes through, so it is NOT Merge's revenue take; use
+      gateway_net_revenue_usd for that.
+    owner: Finance
+    unit: usd
+    model: fct_llm_requests
+    time_column: request_date
+    aggregation: flow
+    expression: sum(billed_usd)
+    dimensions: [customer, customer_id, plan, use_case, provider, served_model, is_byok]
+
+  - name: gateway_net_revenue_usd
+    label: Gateway net revenue (USD)
+    description: >
+      billed - provider cost: Merge's take on Gateway. 5% markup on provider
+      cost, or $0.05 per million tokens for bring-your-own-key requests.
+    owner: Finance
+    unit: usd
+    model: fct_llm_requests
+    time_column: request_date
+    aggregation: flow
+    expression: sum(net_revenue_usd)
+    dimensions: [customer, customer_id, plan, use_case, provider, served_model, is_byok]
+
+  - name: failover_rate
+    label: Gateway failover rate
+    description: Share of Gateway requests answered by a different model than requested.
+    owner: Engineering
+    unit: ratio
+    model: fct_llm_requests
+    time_column: request_date
+    aggregation: flow
+    expression: (count(*) filter (where is_failover))::double / nullif(count(*), 0)
+    dimensions: [customer, customer_id, plan, provider, requested_model]
+
+  # ---------------------------------------------------------------- Billing
+  - name: invoiced_revenue_usd
+    label: Invoiced revenue (USD)
+    description: >
+      Amount invoiced, by invoice month. The closest governed figure to monthly
+      revenue; there is no governed ARR or MRR metric.
+    owner: Finance
+    unit: usd
+    model: fct_invoice_lines
+    time_column: invoice_month
+    aggregation: flow
+    expression: sum(amount_usd)
+    dimensions: [customer, customer_id, plan, segment, region, account_owner, use_case, product]
+
+  - name: billing_account_discrepancy
+    label: Billing account discrepancy
+    description: >
+      Invoiced Unified accounts minus the warehouse's month-end billable count.
+      Positive = over-billed. Should be zero.
+    owner: Finance
+    unit: count
+    model: fct_billing_reconciliation
+    time_column: invoice_month
+    aggregation: flow
+    expression: sum(account_difference)
+    dimensions: [customer, customer_id, plan, segment, account_owner]
