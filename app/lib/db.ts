@@ -1,3 +1,4 @@
+import os from "node:os";
 import path from "node:path";
 import { DuckDBConnection, DuckDBInstance } from "@duckdb/node-api";
 
@@ -15,8 +16,12 @@ function connection(): Promise<DuckDBConnection> {
     connPromise = (async () => {
       const instance = await DuckDBInstance.create(DB_PATH, {
         access_mode: "READ_ONLY",
-        enable_external_access: "false",
         threads: "2",
+        // serverless hosts only allow writes under /tmp; path settings must come
+        // before enable_external_access, which locks them
+        home_directory: os.tmpdir(),
+        temp_directory: path.join(os.tmpdir(), "duckdb"),
+        enable_external_access: "false",
       });
       return instance.connect();
     })();
