@@ -54,6 +54,12 @@ Definitions are written once, next to the models (`dbt/models/marts/_marts.yml`,
 
 (While building this, the check caught three undocumented categorical columns.)
 
+The web app's **How it works** tab makes this visible: pick a question and step
+through which `meta_*` rows the agent reads, the SQL the engine compiles, and the
+answer next to what a plausible text-to-SQL query returns on the same data
+(for example 61 paid connections vs. 121, or $89 of Gateway revenue vs. $1,142).
+Every row and number on that page is read live from the database; no model calls.
+
 ### Semi-additive metrics
 
 Account counts are daily snapshots. `aggregation: snapshot` metrics are evaluated

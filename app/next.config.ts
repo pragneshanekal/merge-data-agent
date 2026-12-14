@@ -9,6 +9,8 @@ const config: NextConfig = {
   outputFileTracingIncludes: {
     "/api/chat": ["./data/merge.duckdb", "./node_modules/@duckdb/node-bindings-linux-x64/**"],
     "/api/catalog": ["./data/merge.duckdb", "./node_modules/@duckdb/node-bindings-linux-x64/**"],
+    "/api/walkthrough": ["./data/merge.duckdb", "./node_modules/@duckdb/node-bindings-linux-x64/**"],
+    "/api/metadata": ["./data/merge.duckdb", "./node_modules/@duckdb/node-bindings-linux-x64/**"],
   },
 };
 

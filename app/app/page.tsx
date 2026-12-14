@@ -174,7 +174,6 @@ export default function Home() {
   return (
     <div className="shell">
       <aside>
-        <h1>Data agent</h1>
         <p className="lede">
           Asks business questions of a unified-API company&apos;s warehouse through <b>governed metrics</b> and a queryable <b>metadata layer</b>,
           and shows its work.
